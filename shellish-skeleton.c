@@ -314,19 +314,23 @@ int prompt(struct command_t *command) {
 
 int process_command(struct command_t *command) {
   int r;
-  if (strcmp(command->name, "") == 0)
-    return SUCCESS;
+  if (strcmp(command->name, "") == 0) return SUCCESS;
+  if (strcmp(command->name, "exit") == 0) return EXIT;
 
-  if (strcmp(command->name, "exit") == 0)
-    return EXIT;
-
-  // --- Built-in: CD ---
   if (strcmp(command->name, "cd") == 0) {
     if (command->arg_count > 0) {
       r = chdir(command->args[1]);
-      if (r == -1)
-        printf("-%s: %s: %s\n", sysname, command->name, strerror(errno));
+      if (r == -1) printf("-%s: %s: %s\n", sysname, command->name, strerror(errno));
       return SUCCESS;
+    }
+  }
+
+  // --- PIPE SETUP ---
+  int pipefd[2];
+  if (command->next) {
+    if (pipe(pipefd) == -1) {
+        perror("pipe failed");
+        return EXIT;
     }
   }
 
@@ -335,42 +339,79 @@ int process_command(struct command_t *command) {
   // --- CHILD PROCESS ---
   if (pid == 0) 
   {
+    // 1. PIPING: Redirect output to the pipe if there is a next command
+    if (command->next) {
+        close(pipefd[0]); // Child does not read from this pipe
+        dup2(pipefd[1], STDOUT_FILENO); // Point stdout to the pipe
+        close(pipefd[1]);
+    }
+
+    // 2. REDIRECTION
+    if (command->redirects[0]) {
+        int fd = open(command->redirects[0], O_RDONLY);
+        if (fd < 0) { perror("Error opening input file"); exit(EXIT_FAILURE); }
+        dup2(fd, STDIN_FILENO); close(fd);
+    }
+    if (command->redirects[1]) {
+        int fd = open(command->redirects[1], O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd < 0) { perror("Error opening output file"); exit(EXIT_FAILURE); }
+        dup2(fd, STDOUT_FILENO); close(fd);
+    }
+    if (command->redirects[2]) {
+        int fd = open(command->redirects[2], O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (fd < 0) { perror("Error opening append file"); exit(EXIT_FAILURE); }
+        dup2(fd, STDOUT_FILENO); close(fd);
+    }
+
+    // 3. EXECUTION (From Part 1)
     char *path_env = getenv("PATH");
     char *path_copy = strdup(path_env);
     char *dir = strtok(path_copy, ":");
     char full_path[1024];
 
-    // 1. Check if the user typed an absolute/relative path directly (e.g., /bin/ls)
     if (strchr(command->name, '/') != NULL) {
-        if (access(command->name, X_OK) == 0) {
-            execv(command->name, command->args);
-        }
-    } 
-    // 2. Otherwise, search through the $PATH directories
-    else {
+        if (access(command->name, X_OK) == 0) execv(command->name, command->args);
+    } else {
         while (dir != NULL) {
             snprintf(full_path, sizeof(full_path), "%s/%s", dir, command->name);
-            if (access(full_path, X_OK) == 0) {
-                execv(full_path, command->args);
-            }
+            if (access(full_path, X_OK) == 0) execv(full_path, command->args);
             dir = strtok(NULL, ":");
         }
     }
     
-    // If execv fails or isn't found, we reach here
     printf("-%s: %s: command not found\n", sysname, command->name);
     free(path_copy);
     exit(127);
   } 
   // --- PARENT PROCESS ---
   else {
-    // Part 1: Background execution
-    if (command->background) {
-        // Do NOT wait. Just print the PID and return to prompt immediately.
-        printf("[%d]\n", pid); 
+    
+    if (command->next) {
+        // PIPING RECURSION
+        close(pipefd[1]); // Parent doesn't write to the pipe
+
+        // Save normal keyboard input
+        int saved_stdin = dup(STDIN_FILENO);
+        
+        // Tell the shell to read from the pipe temporarily
+        dup2(pipefd[0], STDIN_FILENO);
+        close(pipefd[0]);
+
+        // Recursively run the next command (it will read from the pipe!)
+        process_command(command->next);
+
+        // Restore normal keyboard input
+        dup2(saved_stdin, STDIN_FILENO);
+        close(saved_stdin);
+
+        waitpid(pid, NULL, 0);
     } else {
-        // Foreground process: wait for it to finish
-        waitpid(pid, NULL, 0); 
+        // STANDARD EXECUTION (No pipes)
+        if (command->background) {
+            printf("[%d]\n", pid); 
+        } else {
+            waitpid(pid, NULL, 0); 
+        }
     }
     return SUCCESS;
   }
