@@ -149,6 +149,7 @@ int parse_command(char *buf, struct command_t *command) {
     if (strcmp(arg, "|") == 0) {
       struct command_t *c =
           (struct command_t *)malloc(sizeof(struct command_t));
+      memset(c, 0, sizeof(struct command_t)); // <--- MAKE SURE THIS IS HERE!
       int l = strlen(pch);
       pch[l] = splitters[0]; // restore strtok termination
       index = 1;
@@ -358,6 +359,9 @@ int process_command(struct command_t *command) {
         int fd = open(command->redirects[2], O_WRONLY | O_CREAT | O_APPEND, 0666);
         if (fd < 0) { perror("Error opening append file"); exit(EXIT_FAILURE); }
         dup2(fd, STDOUT_FILENO); close(fd);
+    }
+    if (strcmp(command->name, "cut") == 0) {
+      builtin_cut(command);
     }
 
     char *path_env = getenv("PATH");
