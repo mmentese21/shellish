@@ -14,6 +14,21 @@
 
 const char *sysname = "shellish";
 
+
+char my_fifo_path[1024] = ""; 
+pid_t chat_listener_pid = -1;
+
+void chat_cleanup_handler(int sig) {
+    if (strlen(my_fifo_path) > 0) {
+        unlink(my_fifo_path);
+        printf("\nLeft the chatroom.\n");
+    }
+    if (chat_listener_pid > 0) {
+        kill(chat_listener_pid, SIGKILL);
+    }
+    exit(0);
+}
+
 enum return_codes {
   SUCCESS = 0,
   EXIT = 1,
@@ -339,6 +354,7 @@ int process_command(struct command_t *command) {
   
   if (pid == 0) //child
   {
+    signal(SIGINT, SIG_DFL);
     if (command->next) {
         close(pipefd[0]); // Child does not read from this pipe
         dup2(pipefd[1], STDOUT_FILENO); // Point stdout to the pipe
@@ -363,6 +379,8 @@ int process_command(struct command_t *command) {
     if (strcmp(command->name, "cut") == 0) {
       builtin_cut(command);
     }
+    
+    if (strcmp(command->name, "chatroom") == 0){builtin_chatroom(command);}
 
     char *path_env = getenv("PATH");
     char *path_copy = strdup(path_env);
@@ -415,6 +433,8 @@ int process_command(struct command_t *command) {
 }
 
 int main() {
+
+  signal(SIGINT, SIG_IGN);
   while (1) {
     struct command_t *command =
         (struct command_t *)malloc(sizeof(struct command_t));
@@ -514,5 +534,87 @@ void builtin_cut(struct command_t *command) {
     }
     
     exit(0);
+}
+
+void builtin_chatroom(struct command_t *command) {
+    if (command->arg_count != 4) {
+        printf("Usage: chatroom <roomname> <username>\n");
+        exit(1);
+    }
+
+    char *room = command->args[1];
+    char *user = command->args[2];
+    char dir_path[1024];
+
+    //create the room folder: /tmp/chatroom-<roomname>
+    snprintf(dir_path, sizeof(dir_path), "/tmp/chatroom-%s", room);
+    mkdir(dir_path, 0777); // Creates the directory (ignores error if it already exists)
+
+    //create the user's named pipe: /tmp/chatroom-<roomname>/<username>
+    snprintf(my_fifo_path, sizeof(my_fifo_path), "%s/%s", dir_path, user);
+    if (mkfifo(my_fifo_path, 0666) == -1 && errno != EEXIST) {
+        perror("Failed to create user pipe");
+        exit(1);
+    }
+
+    printf("Welcome to %s\n", room);
+    
+    signal(SIGINT, chat_cleanup_handler);
+
+    //fork the listener process
+    chat_listener_pid = fork();
+
+    if (chat_listener_pid == 0) {
+        int fd = open(my_fifo_path, O_RDWR); 
+        char buf[2048];
+        
+        while (1) {
+            int bytes_read = read(fd, buf, sizeof(buf) - 1);
+            if (bytes_read > 0) {
+                buf[bytes_read] = '\0';
+                printf("%s", buf);
+                fflush(stdout);
+            }
+        }
+        exit(0);
+    }
+    // the sender loop - the parent
+    char line[1024];
+    char formatted_msg[2048];
+
+    printf("[%s] %s: ", room, user);
+    fflush(stdout);
+
+    while (fgets(line, sizeof(line), stdin)) {
+        snprintf(formatted_msg, sizeof(formatted_msg), "[%s] %s: %s", room, user, line);
+
+        DIR *d = opendir(dir_path);
+        struct dirent *dir;
+
+        if (d) {
+            while ((dir = readdir(d)) != NULL) {
+                if (strcmp(dir->d_name, ".") == 0 || 
+                    strcmp(dir->d_name, "..") == 0 || 
+                    strcmp(dir->d_name, user) == 0) {
+                    continue;
+                }
+                if (fork() == 0) {
+                    char target_fifo[2048];
+                    snprintf(target_fifo, sizeof(target_fifo), "%s/%s", dir_path, dir->d_name);
+                    int target_fd = open(target_fifo, O_WRONLY | O_NONBLOCK);
+                    if (target_fd != -1) {
+                        write(target_fd, formatted_msg, strlen(formatted_msg));
+                        close(target_fd);
+                    }
+                    exit(0);
+                }
+            }
+            closedir(d);
+        }
+        while (waitpid(-1, NULL, WNOHANG) > 0);
+        printf("[%s] %s: ", room, user);
+        fflush(stdout);
+    }
+    chat_cleanup_handler(0);
 }
 
