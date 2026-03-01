@@ -325,7 +325,6 @@ int process_command(struct command_t *command) {
     }
   }
 
-  // --- PIPE SETUP ---
   int pipefd[2];
   if (command->next) {
     if (pipe(pipefd) == -1) {
@@ -336,17 +335,15 @@ int process_command(struct command_t *command) {
 
   pid_t pid = fork();
   
-  // --- CHILD PROCESS ---
-  if (pid == 0) 
+  
+  if (pid == 0) //child
   {
-    // 1. PIPING: Redirect output to the pipe if there is a next command
     if (command->next) {
         close(pipefd[0]); // Child does not read from this pipe
         dup2(pipefd[1], STDOUT_FILENO); // Point stdout to the pipe
         close(pipefd[1]);
     }
 
-    // 2. REDIRECTION
     if (command->redirects[0]) {
         int fd = open(command->redirects[0], O_RDONLY);
         if (fd < 0) { perror("Error opening input file"); exit(EXIT_FAILURE); }
@@ -363,7 +360,6 @@ int process_command(struct command_t *command) {
         dup2(fd, STDOUT_FILENO); close(fd);
     }
 
-    // 3. EXECUTION (From Part 1)
     char *path_env = getenv("PATH");
     char *path_copy = strdup(path_env);
     char *dir = strtok(path_copy, ":");
@@ -383,11 +379,9 @@ int process_command(struct command_t *command) {
     free(path_copy);
     exit(127);
   } 
-  // --- PARENT PROCESS ---
-  else {
+  else { //parent
     
     if (command->next) {
-        // PIPING RECURSION
         close(pipefd[1]); // Parent doesn't write to the pipe
 
         // Save normal keyboard input
@@ -397,7 +391,7 @@ int process_command(struct command_t *command) {
         dup2(pipefd[0], STDIN_FILENO);
         close(pipefd[0]);
 
-        // Recursively run the next command (it will read from the pipe!)
+        // Recursively run the next command
         process_command(command->next);
 
         // Restore normal keyboard input
@@ -406,7 +400,6 @@ int process_command(struct command_t *command) {
 
         waitpid(pid, NULL, 0);
     } else {
-        // STANDARD EXECUTION (No pipes)
         if (command->background) {
             printf("[%d]\n", pid); 
         } else {
@@ -438,3 +431,84 @@ int main() {
   printf("\n");
   return 0;
 }
+
+void builtin_cut(struct command_t *command) {
+    char delimiter = '\t';
+    int fields[100];  
+    int field_count = 0;
+
+    //process command
+    for (int i = 1; i < command->arg_count; i++) { //parse the arguments
+        char *argm = command->args[i];
+        if (argm == NULL) {
+            break;
+        }
+
+        if (strcmp(argm, "-d") == 0 || strcmp(argm, "--delimiter") == 0) {
+
+            if (i + 1 < command->arg_count && command->args[i + 1] != NULL) {
+                char *val = command->args[i + 1];
+                if (strlen(val) > 0) {
+                    delimiter = val[0];
+                }
+                i++;
+            }
+        } 
+        else if (strcmp(argm, "-f") == 0 || strcmp(argm, "--fields") == 0) {
+            if (i + 1 < command->arg_count && command->args[i + 1] != NULL) {
+                char *val = command->args[i + 1];
+                
+                char *val_copy = strdup(val); 
+                char *token = strtok(val_copy, ",");
+                while (token != NULL) {
+                    fields[field_count++] = atoi(token);
+                    token = strtok(NULL, ",");
+                }
+                free(val_copy);
+                i++;
+            }
+        }
+    }
+    //execution
+    char line[4096];
+    while (fgets(line, sizeof(line), stdin)) {
+        line[strcspn(line, "\n")] = 0;
+
+        char *start = line;
+        char *ptr = line;
+        int current_field = 1;
+        int printed_first = 0; 
+
+        while (*ptr != '\0') {
+           if (*ptr == delimiter) { // --delimeter implementation
+                *ptr = '\0'; 
+                
+                for (int k = 0; k < field_count; k++) {
+                    if (fields[k] == current_field) {
+                        if (printed_first) printf("%c", delimiter);
+                        printf("%s", start);
+                        printed_first = 1;
+                        break;
+                    }
+                }
+                
+                start = ptr + 1; 
+                current_field++;
+            }
+            ptr++;
+        }
+        
+
+        for (int k = 0; k < field_count; k++) { //field implementation
+            if (fields[k] == current_field) {
+                if (printed_first) printf("%c", delimiter);
+                printf("%s", start);
+                break;
+            }
+        }
+        printf("\n"); 
+    }
+    
+    exit(0);
+}
+
