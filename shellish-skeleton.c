@@ -6,6 +6,12 @@
 #include <sys/wait.h>
 #include <termios.h> // termios, TCSANOW, ECHO, ICANON
 #include <unistd.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <dirent.h>
+#include <signal.h>
+#include <fcntl.h>
+
 const char *sysname = "shellish";
 
 enum return_codes {
@@ -314,6 +320,7 @@ int process_command(struct command_t *command) {
   if (strcmp(command->name, "exit") == 0)
     return EXIT;
 
+  // --- Built-in: CD ---
   if (strcmp(command->name, "cd") == 0) {
     if (command->arg_count > 0) {
       r = chdir(command->args[1]);
@@ -324,24 +331,47 @@ int process_command(struct command_t *command) {
   }
 
   pid_t pid = fork();
-  if (pid == 0) // child
+  
+  // --- CHILD PROCESS ---
+  if (pid == 0) 
   {
-    /// This shows how to do exec with environ (but is not available on MacOs)
-    // extern char** environ; // environment variables
-    // execvpe(command->name, command->args, environ); // exec+args+path+environ
+    char *path_env = getenv("PATH");
+    char *path_copy = strdup(path_env);
+    char *dir = strtok(path_copy, ":");
+    char full_path[1024];
 
-    /// This shows how to do exec with auto-path resolve
-    // add a NULL argument to the end of args, and the name to the beginning
-    // as required by exec
-
-    // TODO: do your own exec with path resolving using execv()
-    // do so by replacing the execvp call below
-    execvp(command->name, command->args); // exec+args+path
+    // 1. Check if the user typed an absolute/relative path directly (e.g., /bin/ls)
+    if (strchr(command->name, '/') != NULL) {
+        if (access(command->name, X_OK) == 0) {
+            execv(command->name, command->args);
+        }
+    } 
+    // 2. Otherwise, search through the $PATH directories
+    else {
+        while (dir != NULL) {
+            snprintf(full_path, sizeof(full_path), "%s/%s", dir, command->name);
+            if (access(full_path, X_OK) == 0) {
+                execv(full_path, command->args);
+            }
+            dir = strtok(NULL, ":");
+        }
+    }
+    
+    // If execv fails or isn't found, we reach here
     printf("-%s: %s: command not found\n", sysname, command->name);
+    free(path_copy);
     exit(127);
-  } else {
-    // TODO: implement background processes here
-    wait(0); // wait for child process to finish
+  } 
+  // --- PARENT PROCESS ---
+  else {
+    // Part 1: Background execution
+    if (command->background) {
+        // Do NOT wait. Just print the PID and return to prompt immediately.
+        printf("[%d]\n", pid); 
+    } else {
+        // Foreground process: wait for it to finish
+        waitpid(pid, NULL, 0); 
+    }
     return SUCCESS;
   }
 }
