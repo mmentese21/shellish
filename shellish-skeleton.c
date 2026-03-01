@@ -29,6 +29,8 @@ void chat_cleanup_handler(int sig) {
     exit(0);
 }
 
+const char *color[] = {"black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"};
+
 enum return_codes {
   SUCCESS = 0,
   EXIT = 1,
@@ -381,7 +383,7 @@ int process_command(struct command_t *command) {
     }
     
     if (strcmp(command->name, "chatroom") == 0){builtin_chatroom(command);}
-
+    if (strcmp(command->name, "color") == 0){builtin_color(command);}
     char *path_env = getenv("PATH");
     char *path_copy = strdup(path_env);
     char *dir = strtok(path_copy, ":");
@@ -618,3 +620,32 @@ void builtin_chatroom(struct command_t *command) {
     chat_cleanup_handler(0);
 }
 
+void builtin_color(struct command_t *command) {
+  int color_code = -1;
+  if (command->arg_count == 2){
+    srand(time(NULL) ^ getpid());
+    
+    rand(); // to fix randomization
+    
+    color_code = (rand() % 8); // generate random color
+  }
+  else if (command->arg_count >= 4 && strcmp(command->args[1], "-c") == 0){
+    char *wanted = command->args[2];
+    
+    for (int i = 0; i < 8; i++){ // check which color is asked
+      if (strcmp(color[i], wanted) == 0){ 
+        color_code = i;
+      }
+    }
+  }
+  
+  if (color_code == -1){
+    perror("invalid usage");
+    exit(1);
+  }
+
+  printf("\033[%dm\033[2J\033[H", color_code + 40);
+  fflush(stdout);
+  
+  exit(0);
+}
